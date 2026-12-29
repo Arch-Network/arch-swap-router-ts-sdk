@@ -139,8 +139,20 @@ export type LimitOrderSide = "buy" | "sell";
 /** On-chain order status; terminal accounts are retained as history. */
 export type LimitOrderStatus = "open" | "filled" | "cancelled";
 
+export interface SpotFee {
+  readonly bps: number;
+  readonly recipient: Address;
+}
+
+export interface SpotFeePayment extends SpotFee {
+  readonly amount: bigint;
+  readonly mint: Address;
+  readonly destination: Address;
+}
+
 /** `CreateLimitOrderParams`, in native field order. Token amounts are raw units. */
 export interface CreateLimitOrderParams {
+  readonly spotFee?: SpotFee;
   /** 32 bytes; part of the order PDA seeds, so never reuse one for the same owner. */
   readonly orderId: Uint8Array;
   readonly side: LimitOrderSide;
@@ -150,9 +162,9 @@ export interface CreateLimitOrderParams {
   readonly fillAllowanceLamports: bigint;
 }
 
-/** Decoded `LimitOrder` v1 account (251 bytes, discriminator `PROPORD1`). */
+/** Decoded `LimitOrder` V1 or fee-bearing V2 account. */
 export interface LimitOrderAccount extends CreateLimitOrderParams {
-  readonly version: 1;
+  readonly version: 1 | 2;
   readonly status: LimitOrderStatus;
   readonly config: Address;
   readonly owner: Address;
@@ -185,6 +197,7 @@ export interface LimitOrderMarketConfig {
 
 /** `GET /orders/config`. */
 export interface LimitOrderServerConfig {
+  readonly spotFee?: SpotFee;
   /** Whether the server fills orders automatically; otherwise use `fill`. */
   readonly triggerEnabled: boolean;
   /** Smallest allowance the trigger fills, and the default allowance. */
@@ -205,6 +218,8 @@ export interface LimitOrderListRequest {
 
 /** One `POST /orders/list` order, newest first. */
 export interface LimitOrderSummary {
+  readonly spotFee?: SpotFeePayment;
+  readonly paidSpotFee?: SpotFeePayment;
   readonly order: Address;
   /** 64 hex characters, as served. */
   readonly orderId: string;
@@ -238,6 +253,7 @@ export interface LimitOrderFillRequest {
 
 /** `POST /orders/fill` response. */
 export interface LimitOrderFill {
+  readonly spotFee?: SpotFeePayment;
   readonly order: Address;
   /** Maker-signed; the payer's signature slot is zeroed. */
   readonly transaction: RuntimeTransaction;

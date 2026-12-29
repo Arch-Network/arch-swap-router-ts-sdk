@@ -320,3 +320,47 @@ describe("previewLimitOrder", () => {
     expect(() => previewLimitOrder({ ...request, market: { ...market, quoteDecimals: -1 } })).toThrow(sdkError("INVALID_REQUEST"));
   });
 });
+
+describe("PropAMM spot fees", () => {
+  const spotFee = { bps: 4, recipient: "Ajs6FyNz5fxoMf9uZ7wshBv5NgMvEVKAAHUzy6VycSBv" };
+  const trailer = [4, 0, ...base58.decode(spotFee.recipient)];
+  const mainnet = cases.filter(c => c.network === "mainnet");
+
+  it.each(mainnet)("preserves gross $side terms and account metas with tag 13", c => {
+    const request = { ...createRequest(c), minOutputAmount: BigInt(c.min_output_amount) };
+    const { instruction } = buildCreateLimitOrderInstruction({ ...request, spotFee });
+    expect(metas(instruction)).toEqual(c.create.accounts);
+    expect(instruction.data).toEqual(Uint8Array.of(13, ...bytes(c.create.data_hex).slice(1), ...trailer));
+    for (const fee of [{ ...spotFee, recipient: c.config }, { ...spotFee, bps: 10000 }, { ...spotFee, bps: 0 }]) {
+      expect(() => buildCreateLimitOrderInstruction({ ...request, spotFee: fee })).toThrow(sdkError("INVALID_INSTRUCTION"));
+    }
+  });
+
+  it("quotes the fee once on gross input, omitting dust", () => {
+    const c = mainnet[0]!;
+    const market = { baseMint: c.base_mint, quoteMint: c.quote_mint, baseSymbol: "BTC", quoteSymbol: "USD",
+      baseDecimals: 8, quoteDecimals: 6, minBuyInput: 1n, minSellInput: 1n };
+    const form = { market, side: "buy" as const, limitPrice: "95000", inputAmount: 100000001n, fillFeeLamports: 1n };
+    const preview = previewLimitOrder({ ...form, spotFee });
+    expect(preview.spotFee).toEqual({ ...spotFee, amount: 40000n });
+    expect(preview.minOutputAmount).toBe(previewLimitOrder(form).minOutputAmount);
+    expect(previewLimitOrder({ ...form, spotFee, inputAmount: 2499n }).spotFee).toBeUndefined();
+  });
+
+  it.each(mainnet)("reads V2 $side accounts, verifies the treasury and cancels with tag 8", async c => {
+    for (const state of ["open", "filled", "cancelled"] as const) {
+      const data = Uint8Array.of(...new TextEncoder().encode("PROPORD2"), 2, ...bytes(c.accounts[state].data_hex).slice(9), ...trailer);
+      const source = { getAccounts: async () => [{ data, owner: base58.decode(c.program), lamports: 1, utxo: "", is_executable: false }] };
+      const order = await loadLimitOrder(source, c.order, c);
+      expect(order).toMatchObject({ version: 2, status: state, spotFee });
+      if (state === "open") expectNative(buildCancelLimitOrderInstruction(order!, c), c.cancel);
+      data[253] = data[253]! ^ 1;
+      await expect(loadLimitOrder(source, c.order, c)).rejects.toThrow(sdkError("INVALID_ACCOUNT"));
+      for (const offset of [7, 8, 251]) {
+        const bad = data.slice();
+        bad[offset] = 0;
+        expect(() => decodeLimitOrder(bad)).toThrow(sdkError("INVALID_ACCOUNT"));
+      }
+    }
+  });
+});
