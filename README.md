@@ -466,6 +466,12 @@ Program and config addresses come from `LIMIT_ORDER_DEPLOYMENTS[network]`, which
 is the network's existing PropAMM deployment. Every helper takes
 `{ network }`, which defaults to `"testnet"`.
 
+Providers map `spot_fee` to `spotFee` and `paid_spot_fee` to `paidSpotFee` with bigint amounts.
+Show the preview fee in raw input units converted to the input token's precision before signing.
+It comes from escrow only on fill. The minimum uses the gross input. A zero rounded fee
+uses legacy tag 7. A positive fee uses tag 13 and the program treasury. Account reads
+support both V1 (251 bytes) and V2 (285 bytes). Cancellation still uses tag 8.
+
 **Lifecycle.**
 
 1. **Create.** The owner signs, pays and is recorded as `rent_refund`. The
@@ -505,11 +511,11 @@ declare const recentBlockhash: Uint8Array;
 const config = await provider.config();
 const market = config.markets.find((m) => m.baseSymbol === "aBTC" && m.quoteSymbol === "aUSD");
 const form = { side: "buy", inputAmount: 100_000_000n, limitPrice: "95000" } as const;
-const preview = previewLimitOrder({ ...form, market, fillFeeLamports: config.fillFeeLamports });
+const preview = previewLimitOrder({ ...form, spotFee: config.spotFee, market, fillFeeLamports: config.fillFeeLamports });
 if (!market || preview.errors.length) throw new Error(preview.errors.map((e) => e.message).join(" "));
 
 const { instruction, order } = buildCreateLimitOrderInstruction({
-  ...form, network: "mainnet", owner, market,
+  ...form, network: "mainnet", owner, market, spotFee: preview.spotFee,
   baseDecimals: market.baseDecimals, quoteDecimals: market.quoteDecimals,
   orderId: generateLimitOrderId(), fillAllowanceLamports: preview.fillAllowanceLamports,
 });

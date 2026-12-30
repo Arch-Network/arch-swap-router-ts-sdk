@@ -1,10 +1,10 @@
 import type { Instruction } from "@arch-network/arch-sdk";
 import { base58 } from "@scure/base";
-import { assertOrderId, decodeLimitOrder, encodeCancelLimitOrderData, encodeCreateLimitOrderData } from "./codecs/limit-order.js";
+import { assertOrderId, decodeLimitOrder, encodeCancelLimitOrderData, encodeCreateLimitOrderData, spotFeeAmount } from "./codecs/limit-order.js";
 import { LIMIT_ORDER_DEPLOYMENTS, NETWORKS, type Network } from "./config/networks.js";
 import { RouterSdkError } from "./errors.js";
 import { minimumOutputAtLimit } from "./limit-math.js";
-import type { Address, LimitOrderAccount, LimitOrderMarketConfig, LimitOrderSide, RouterDataSource } from "./types.js";
+import type { Address, LimitOrderAccount, LimitOrderMarketConfig, LimitOrderSide, SpotFee, RouterDataSource } from "./types.js";
 import { account, accountData, decodeAddress, deriveAddress, deriveAssociatedTokenAddress as deriveAta, readAccounts, U64_MAX } from "./utils.js";
 
 export interface LimitOrderNetworkOptions {
@@ -45,6 +45,7 @@ export function generateLimitOrderId(): Uint8Array {
 }
 
 export type CreateLimitOrderRequest = LimitOrderNetworkOptions & {
+  readonly spotFee?: SpotFee | undefined;
   /** Sole signer and fee payer; also the recorded rent refund. */
   readonly owner: Address;
   readonly market: { readonly baseMint: Address; readonly quoteMint: Address };
@@ -80,7 +81,11 @@ export function buildCreateLimitOrderInstruction(request: CreateLimitOrderReques
   const minOutputAmount = request.limitPrice !== undefined
     ? minimumOutputAtLimit(side, inputAmount, request.limitPrice, request.baseDecimals, request.quoteDecimals)
     : request.minOutputAmount;
-  const data = encodeCreateLimitOrderData({ orderId, side, inputAmount, minOutputAmount, fillAllowanceLamports });
+  const fee = request.spotFee;
+  if (fee && (fee.recipient !== deriveAddress(programId, "spot_fees") || fee.recipient === owner)) {
+    throw new RouterSdkError("INVALID_INSTRUCTION", "Unexpected PropAMM fee treasury.");
+  }
+  const data = encodeCreateLimitOrderData({ ...(fee ? { spotFee: fee } : {}), orderId, side, inputAmount, minOutputAmount, fillAllowanceLamports });
   const order = deriveLimitOrderAddress(owner, orderId, request);
   const escrow = deriveLimitOrderEscrowAddress(order, request);
   const [inputMint, outputMint] = side === "buy" ? [quoteMint, baseMint] : [baseMint, quoteMint];
@@ -129,6 +134,9 @@ export async function loadLimitOrder(source: RouterDataSource, order: Address, o
     return null;
   }
   const decoded = decodeLimitOrder(accountData(accounts, order, programId));
+  if (decoded.spotFee && decoded.spotFee.recipient !== deriveAddress(programId, "spot_fees")) {
+    throw new RouterSdkError("INVALID_ACCOUNT", "Unexpected PropAMM fee treasury.");
+  }
   if (decoded.config !== config || deriveLimitOrderAddress(decoded.owner, decoded.orderId, options) !== order) {
     throw new RouterSdkError("INVALID_ACCOUNT", "Limit order identity does not match its address or config.");
   }
@@ -136,6 +144,7 @@ export async function loadLimitOrder(source: RouterDataSource, order: Address, o
 }
 
 export interface LimitOrderPreviewRequest {
+  readonly spotFee?: SpotFee | undefined;
   /**
    * The `/orders/config` entry for this pair, which also supplies token decimals.
    * Undefined when the server lists none: the server never fills such an order,
@@ -153,6 +162,7 @@ export type LimitOrderPreviewErrorCode =
   | "UNSUPPORTED_MARKET" | "BELOW_MINIMUM_INPUT" | "INVALID_AMOUNT" | "INVALID_LIMIT_PRICE" | "MATH_OVERFLOW";
 
 export interface LimitOrderPreview {
+  readonly spotFee?: SpotFee & { readonly amount: bigint };
   /** Null when the price or input cannot produce a minimum. */
   readonly minOutputAmount: bigint | null;
   /** The trigger's fill fee; a smaller allowance means the owner fills it. */
@@ -187,5 +197,10 @@ export function previewLimitOrder(request: LimitOrderPreviewRequest): LimitOrder
   if (inputAmount < minimum) {
     errors.push({ code: "BELOW_MINIMUM_INPUT", message: `Input must be at least ${minimum} raw ${symbol} units.` });
   }
-  return { minOutputAmount, fillAllowanceLamports: fillFeeLamports, errors };
+  const fee = request.spotFee;
+  const amount = fee && minOutputAmount !== null ? spotFeeAmount(inputAmount, fee) : 0n;
+  return {
+    ...(fee && amount > 0n ? { spotFee: { ...fee, amount } } : {}),
+    minOutputAmount, fillAllowanceLamports: fillFeeLamports, errors,
+  };
 }
